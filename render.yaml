@@ -30,3 +30,9 @@ services:
         sync: false
       - key: GOOGLE_REDIRECT_URI
         sync: false
+      # Email: Render's free plan blocks Gmail SMTP, so emails go through Brevo's web API.
+      - key: BREVO_API_KEY
+        sync: false
+      # The sender address confirmed in Brevo (your Gmail)
+      - key: BREVO_SENDER
+        sync: false

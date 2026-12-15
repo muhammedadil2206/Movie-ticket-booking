@@ -129,13 +129,59 @@ const ContactMessage = mongoose.model("ContactMessage", contactSchema);
 const PendingSignup = mongoose.model("PendingSignup", pendingSignupSchema);
 const NotificationRequest = mongoose.model("NotificationRequest", notificationSchema);
 
-const transporter = nodemailer.createTransport({
+// Sending email. Render's free plan blocks Gmail's SMTP ports, so when BREVO_API_KEY is set every
+// email goes through Brevo's web API (HTTPS), as in Shelfmark. Without it (e.g. locally) Gmail is used.
+// Both give up after 10 seconds, so a page never waits forever.
+const EMAIL_TIMEOUT_MS = 10_000;
+
+const parseAddress = (value = "") => {
+  const match = value.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  return match ? { name: match[1].replace(/^"|"$/g, ""), email: match[2] } : { name: "", email: value.trim() };
+};
+
+const gmailTransport = nodemailer.createTransport({
   service: "gmail",
   auth: {
     user: process.env.ADMIN_EMAIL,
     pass: process.env.ADMIN_APP_PASSWORD,
   },
+  connectionTimeout: EMAIL_TIMEOUT_MS,
+  greetingTimeout: EMAIL_TIMEOUT_MS,
+  socketTimeout: EMAIL_TIMEOUT_MS,
 });
+
+const brevoTransport = {
+  async sendMail({ from, to, subject, text, html }) {
+    const fromAddress = parseAddress(from);
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": process.env.BREVO_API_KEY,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        // The sender must be confirmed in Brevo (Senders, Domains & Dedicated IPs → Senders).
+        sender: {
+          name: fromAddress.name || "HeimeShow",
+          email: process.env.BREVO_SENDER || fromAddress.email || process.env.ADMIN_EMAIL,
+        },
+        to: [{ email: to }],
+        subject,
+        textContent: text,
+        htmlContent: html,
+      }),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`Brevo answered ${res.status}: ${body.slice(0, 200)}`);
+    }
+  },
+};
+
+const transporter = process.env.BREVO_API_KEY ? brevoTransport : gmailTransport;
+console.log(`✉️  Emails are sent through ${process.env.BREVO_API_KEY ? "Brevo" : "Gmail"}.`);
 
 const requireUser = async (req, res) => {
   const token = extractToken(req);
