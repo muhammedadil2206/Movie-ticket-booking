@@ -9,12 +9,17 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import fetch from "node-fetch";
 import rateLimit from "express-rate-limit";
+import cookieParser from "cookie-parser";
+import { createGoogleClient } from "./google.js";
 
 dotenv.config();
 
 const app = express();
+// Render (and Vercel's /api rewrite in front of it) sit between the visitor and this server.
+app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json());
+app.use(cookieParser(process.env.JWT_SECRET));
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,22 +52,32 @@ if (!TMDB_API_KEY) {
   console.warn("⚠️ TMDB_API_KEY is not set. Movie listings will fail.");
 }
 
-mongoose
-  .connect(process.env.MONGO_URI, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  })
-  .then(() => console.log('✅ Connected to MongoDB'))
-  .catch((error) => {
-    console.error('❌ MongoDB connection failed', error);
-    process.exit(1);
-  });
+// The website's address: used for links in emails and to send people back after Google sign-in.
+const FRONTEND_URL = (process.env.FRONTEND_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, "");
+
+// Keep the server up when the database is unreachable (no crash loop on Render) and retry.
+const connectToMongo = () =>
+  mongoose
+    .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 15000 })
+    .then(() => console.log("✅ Connected to MongoDB"))
+    .catch((error) => {
+      console.error("❌ MongoDB connection failed, retrying in 30s:", error.message);
+      setTimeout(connectToMongo, 30_000);
+    });
+connectToMongo();
+
+const DB_STATES = ["disconnected", "connected", "connecting", "disconnecting"];
+app.get("/api/health", (req, res) => {
+  const database = DB_STATES[mongoose.connection.readyState] || "unknown";
+  res.status(database === "connected" ? 200 : 503).json({ ok: database === "connected", database });
+});
 
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true },
   phone: { type: String, default: "" },
-  passwordHash: { type: String, required: true },
+  passwordHash: { type: String }, // empty for people who only use Google sign-in
+  googleId: { type: String, unique: true, sparse: true },
   usernameLower: { type: String, lowercase: true, unique: true, sparse: true },
   createdAt: { type: Date, default: Date.now },
 });
@@ -401,6 +416,9 @@ app.post("/api/signin", async (req, res) => {
     if (!user) {
       return res.status(400).json({ ok: false, error: "Invalid email or password." });
     }
+    if (!user.passwordHash) {
+      return res.status(400).json({ ok: false, error: "This account uses Google sign-in. Please continue with Google." });
+    }
 
     const matches = await bcrypt.compare(password, user.passwordHash);
     if (!matches) {
@@ -412,6 +430,72 @@ app.post("/api/signin", async (req, res) => {
   } catch (error) {
     console.error("Sign in failed", error);
     res.status(500).json({ ok: false, error: "Unable to sign in." });
+  }
+});
+
+// ---- Continue with Google (same flow as Shelfmark) ----
+const google =
+  process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REDIRECT_URI
+    ? createGoogleClient({
+        clientId: process.env.GOOGLE_CLIENT_ID,
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+        redirectUri: process.env.GOOGLE_REDIRECT_URI,
+      })
+    : null;
+const GOOGLE_COOKIE = "g_oauth";
+const GOOGLE_PATH = "/api/auth/google";
+const googleFailed = (res, reason) => res.redirect(303, `${FRONTEND_URL}/auth.html?error=${reason}`);
+
+// Which ways to sign in are switched on (the page hides Google until it is set up).
+app.get("/api/auth/options", (req, res) => {
+  res.json({ ok: true, google: Boolean(google), password: true });
+});
+
+app.get("/api/auth/google", rateLimit({ windowMs: 15 * 60_000, max: 30 }), (req, res) => {
+  if (!google) return googleFailed(res, "google_unavailable");
+  const { url, state, nonce, verifier } = google.start();
+  res.cookie(GOOGLE_COOKIE, JSON.stringify({ state, nonce, verifier }), {
+    httpOnly: true,
+    secure: req.secure,
+    sameSite: "lax",
+    signed: true,
+    path: GOOGLE_PATH,
+    maxAge: 10 * 60_000,
+  });
+  res.redirect(303, url);
+});
+
+app.get("/api/auth/google/callback", async (req, res) => {
+  let saved = null;
+  try {
+    saved = JSON.parse(req.signedCookies?.[GOOGLE_COOKIE] || "null");
+  } catch {
+    saved = null;
+  }
+  res.clearCookie(GOOGLE_COOKIE, { path: GOOGLE_PATH });
+  if (!google) return googleFailed(res, "google_unavailable");
+  if (req.query.error) return googleFailed(res, "google_cancelled");
+  if (!saved || typeof req.query.state !== "string" || req.query.state !== saved.state || typeof req.query.code !== "string") {
+    console.warn("Google sign-in failed: state mismatch");
+    return googleFailed(res, "google_failed");
+  }
+  try {
+    const profile = await google.finish({ code: req.query.code, verifier: saved.verifier, nonce: saved.nonce });
+    if (!profile.email || !profile.emailVerified) return googleFailed(res, "google_email_unverified");
+    const email = profile.email.toLowerCase();
+    let user = await User.findOne({ $or: [{ googleId: profile.sub }, { email }] });
+    if (!user) {
+      user = await User.create({ name: profile.name || email.split("@")[0], email, googleId: profile.sub });
+    } else if (!user.googleId) {
+      // Google has confirmed this email, so link it to the existing email + password account.
+      user.googleId = profile.sub;
+      await user.save();
+    }
+    // The token goes in the #fragment, which browsers never send to any server.
+    res.redirect(303, `${FRONTEND_URL}/auth.html#token=${encodeURIComponent(signToken(user))}`);
+  } catch (error) {
+    console.error("Google sign-in failed:", error.message);
+    googleFailed(res, "google_failed");
   }
 });
 

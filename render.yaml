@@ -1,10 +1,13 @@
+# Render: the HeimeShow API (backend). The website itself is on Vercel (see vercel.json),
+# which forwards every /api/* request here, so the browser only ever talks to the Vercel address.
 services:
   - type: web
     name: movie-ticket-booking
-    env: node
+    runtime: node
     plan: free
     buildCommand: cd server && npm install
     startCommand: cd server && npm start
+    healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: ADMIN_EMAIL
@@ -16,7 +19,14 @@ services:
       - key: JWT_SECRET
         sync: false
       - key: TMDB_API_KEY
-        value: d4787a064f506d5c77cd7de2b0cd91eb
+        sync: false
+      # The Vercel website address, e.g. https://heimeshow.vercel.app (no trailing slash)
       - key: FRONTEND_URL
-        value: https://movie-ticket-booking.onrender.com
-
+        sync: false
+      # Google sign-in, from Google Cloud Console. Redirect URI = <FRONTEND_URL>/api/auth/google/callback
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
