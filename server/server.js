@@ -180,8 +180,36 @@ const brevoTransport = {
   },
 };
 
-const transporter = process.env.BREVO_API_KEY ? brevoTransport : gmailTransport;
-console.log(`✉️  Emails are sent through ${process.env.BREVO_API_KEY ? "Brevo" : "Gmail"}.`);
+// Resend's web API, as in Shelfmark. RESEND_FROM must be on a domain verified in Resend
+// (e.g. HeimeShow <heimeshow@adilitlab.xyz>); with onboarding@resend.dev Resend only delivers
+// to the Resend account's own address.
+const resendTransport = {
+  async sendMail({ from, to, subject, text, html }) {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM || from,
+        to: [to],
+        subject,
+        text,
+        html,
+      }),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`Resend answered ${res.status}: ${body.slice(0, 200)}`);
+    }
+  },
+};
+
+const EMAIL_VIA = process.env.RESEND_API_KEY ? "Resend" : process.env.BREVO_API_KEY ? "Brevo" : "Gmail";
+const transporter = { Resend: resendTransport, Brevo: brevoTransport, Gmail: gmailTransport }[EMAIL_VIA];
+console.log(`✉️  Emails are sent through ${EMAIL_VIA}.`);
 
 const requireUser = async (req, res) => {
   const token = extractToken(req);
