@@ -69,7 +69,8 @@ connectToMongo();
 const DB_STATES = ["disconnected", "connected", "connecting", "disconnecting"];
 app.get("/api/health", (req, res) => {
   const database = DB_STATES[mongoose.connection.readyState] || "unknown";
-  res.status(database === "connected" ? 200 : 503).json({ ok: database === "connected", database });
+  // Always 200 so Render keeps the server up; "database" says whether MongoDB is reachable.
+  res.json({ ok: true, database });
 });
 
 const userSchema = new mongoose.Schema({
