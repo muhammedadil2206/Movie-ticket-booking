@@ -20,7 +20,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://movie-ticket-booking-xxnv.onrender.com/api/:path*"
+      "destination": "https://heimeshow-api.onrender.com/api/:path*"
     }
   ],
   "headers": [

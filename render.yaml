@@ -2,11 +2,12 @@
 # which forwards every /api/* request here, so the browser only ever talks to the Vercel address.
 services:
   - type: web
-    name: movie-ticket-booking
+    name: heimeshow-api
     runtime: node
     plan: free
-    buildCommand: cd server && npm install
-    startCommand: cd server && npm start
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -20,7 +21,7 @@ services:
         sync: false
       - key: TMDB_API_KEY
         sync: false
-      # The Vercel website address, e.g. https://heimeshow.vercel.app (no trailing slash)
+      # The website address, e.g. https://heimeshow.adilitlab.xyz (no trailing slash)
       - key: FRONTEND_URL
         sync: false
       # Google sign-in, from Google Cloud Console. Redirect URI = <FRONTEND_URL>/api/auth/google/callback
