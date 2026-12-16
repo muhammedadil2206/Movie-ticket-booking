@@ -13,8 +13,6 @@ services:
     envVars:
       - key: ADMIN_EMAIL
         sync: false
-      - key: ADMIN_APP_PASSWORD
-        sync: false
       - key: MONGO_URI
         sync: false
       - key: JWT_SECRET
@@ -34,12 +32,6 @@ services:
       # Email: Render's free plan blocks Gmail SMTP, so emails go through Resend's web API.
       - key: RESEND_API_KEY
         sync: false
-      # A sender on a domain verified in Resend, e.g. HeimeShow <heimeshow@adilitlab.xyz>
+      # A sender on a domain verified in Resend, e.g. HeimeShow <heimeshow@shelfmark.adilitlab.xyz>
       - key: RESEND_FROM
-        sync: false
-      # Alternative to Resend
-      - key: BREVO_API_KEY
-        sync: false
-      # The sender address confirmed in Brevo (your Gmail)
-      - key: BREVO_SENDER
         sync: false

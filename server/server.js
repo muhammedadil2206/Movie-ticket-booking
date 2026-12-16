@@ -1,6 +1,5 @@
 import express from "express";
 import cors from "cors";
-import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -30,7 +29,7 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "../public/index.html"));
 });
 
-const requiredEnv = ["ADMIN_EMAIL", "ADMIN_APP_PASSWORD", "MONGO_URI", "JWT_SECRET"];
+const requiredEnv = ["ADMIN_EMAIL", "RESEND_API_KEY", "MONGO_URI", "JWT_SECRET"];
 requiredEnv.forEach((key) => {
   if (!process.env[key]) {
     console.warn(`⚠️  Missing ${key} in environment variables.`);
@@ -82,7 +81,6 @@ const userSchema = new mongoose.Schema({
   phone: { type: String, default: "" },
   passwordHash: { type: String }, // empty for people who only use Google sign-in
   googleId: { type: String, unique: true, sparse: true },
-  usernameLower: { type: String, lowercase: true, unique: true, sparse: true },
   createdAt: { type: Date, default: Date.now },
 });
 
@@ -179,60 +177,11 @@ const ContactMessage = mongoose.model("ContactMessage", contactSchema);
 const PendingSignup = mongoose.model("PendingSignup", pendingSignupSchema);
 const NotificationRequest = mongoose.model("NotificationRequest", notificationSchema);
 
-// Sending email. Render's free plan blocks Gmail's SMTP ports, so when BREVO_API_KEY is set every
-// email goes through Brevo's web API (HTTPS), as in Shelfmark. Without it (e.g. locally) Gmail is used.
-// Both give up after 10 seconds, so a page never waits forever.
+// Sending email through Resend's web API (as in Shelfmark): Render's free plan blocks SMTP.
+// RESEND_FROM must be on a domain verified in Resend, e.g. HeimeShow <heimeshow@shelfmark.adilitlab.xyz>.
+// Every send gives up after 10 seconds, so a page never waits forever.
 const EMAIL_TIMEOUT_MS = 10_000;
 
-const parseAddress = (value = "") => {
-  const match = value.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
-  return match ? { name: match[1].replace(/^"|"$/g, ""), email: match[2] } : { name: "", email: value.trim() };
-};
-
-const gmailTransport = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.ADMIN_EMAIL,
-    pass: process.env.ADMIN_APP_PASSWORD,
-  },
-  connectionTimeout: EMAIL_TIMEOUT_MS,
-  greetingTimeout: EMAIL_TIMEOUT_MS,
-  socketTimeout: EMAIL_TIMEOUT_MS,
-});
-
-const brevoTransport = {
-  async sendMail({ from, to, subject, text, html }) {
-    const fromAddress = parseAddress(from);
-    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        "api-key": process.env.BREVO_API_KEY,
-        "content-type": "application/json",
-        accept: "application/json",
-      },
-      body: JSON.stringify({
-        // The sender must be confirmed in Brevo (Senders, Domains & Dedicated IPs → Senders).
-        sender: {
-          name: fromAddress.name || "HeimeShow",
-          email: process.env.BREVO_SENDER || fromAddress.email || process.env.ADMIN_EMAIL,
-        },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
-        htmlContent: html,
-      }),
-      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Brevo answered ${res.status}: ${body.slice(0, 200)}`);
-    }
-  },
-};
-
-// Resend's web API, as in Shelfmark. RESEND_FROM must be on a domain verified in Resend
-// (e.g. HeimeShow <heimeshow@adilitlab.xyz>); with onboarding@resend.dev Resend only delivers
-// to the Resend account's own address.
 const resendTransport = {
   async sendMail({ from, to, subject, text, html }) {
     const res = await fetch("https://api.resend.com/emails", {
@@ -257,9 +206,8 @@ const resendTransport = {
   },
 };
 
-const EMAIL_VIA = process.env.RESEND_API_KEY ? "Resend" : process.env.BREVO_API_KEY ? "Brevo" : "Gmail";
-const transporter = { Resend: resendTransport, Brevo: brevoTransport, Gmail: gmailTransport }[EMAIL_VIA];
-console.log(`✉️  Emails are sent through ${EMAIL_VIA}.`);
+const transporter = resendTransport;
+console.log(process.env.RESEND_API_KEY ? "✉️  Emails are sent through Resend." : "⚠️  RESEND_API_KEY is not set: emails will fail.");
 
 const requireUser = async (req, res) => {
   const token = extractToken(req);
@@ -530,10 +478,6 @@ app.post("/api/signup/verify", authLimiter, async (req, res) => {
 
     try {
       if (user) {
-        if (!user.usernameLower) {
-          user.usernameLower = normalizedEmail;
-          await user.save();
-        }
         console.log("User already exists:", user.email);
       }
 
@@ -545,7 +489,6 @@ app.post("/api/signup/verify", authLimiter, async (req, res) => {
           email: normalizedEmail,
           phone: pending.phone || "",
           passwordHash: fallbackPasswordHash,
-          usernameLower: normalizedEmail,
         });
       }
 
@@ -971,77 +914,6 @@ ${message}
     }
     console.error("Enquiry email failed", error);
     res.status(500).json({ ok: false, error: "Email failed." });
-  }
-});
-
-async function fetchFromTmdb(endpoint, params = {}) {
-  const url = new URL(`${TMDB_BASE_URL}${endpoint}`);
-  url.searchParams.set("api_key", TMDB_API_KEY);
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== "") {
-      url.searchParams.set(key, value);
-    }
-  });
-
-  const response = await fetch(url.toString(), {
-    headers: {
-      Accept: "application/json",
-    },
-  });
-
-  if (!response.ok) {
-    const message = `TMDB request failed (${response.status})`;
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
-  }
-
-  return response.json();
-}
-
-app.get('/api/movies/now-playing', async (req, res) => {
-  try {
-    const page = Number.parseInt(req.query.page, 10) || 1;
-    const region = req.query.region || 'AE';
-    const data = await fetchFromTmdb('/movie/now_playing', {
-      language: 'en-US',
-      page,
-      region,
-    });
-    res.json(data);
-  } catch (error) {
-    console.error('Now playing fetch failed', error);
-    res.status(error.status || 500).json({ ok: false, error: 'Unable to load now playing titles.' });
-  }
-});
-
-app.get('/api/movies/coming-soon', async (req, res) => {
-  try {
-    const page = Number.parseInt(req.query.page, 10) || 1;
-    const region = req.query.region || 'AE';
-    const data = await fetchFromTmdb('/movie/upcoming', {
-      language: 'en-US',
-      page,
-      region,
-    });
-    res.json(data);
-  } catch (error) {
-    console.error('Upcoming fetch failed', error);
-    res.status(error.status || 500).json({ ok: false, error: 'Unable to load upcoming titles.' });
-  }
-});
-
-app.get('/api/movies/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const data = await fetchFromTmdb(`/movie/${id}`, {
-      language: 'en-US',
-      append_to_response: 'credits,videos,release_dates,similar,watch/providers',
-    });
-    res.json(data);
-  } catch (error) {
-    console.error('Movie detail fetch failed', error);
-    res.status(error.status || 500).json({ ok: false, error: 'Unable to load that feature.' });
   }
 });
 
