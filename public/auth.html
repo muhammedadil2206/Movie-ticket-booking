@@ -70,8 +70,8 @@
             </label>
             <label class="auth-password">
               <span>Password</span>
-              <input type="password" name="password" placeholder="••••••••" required />
-              <a href="#" class="auth-inline-link">Forgot password?</a>
+              <input type="password" name="password" placeholder="••••••••" autocomplete="current-password" required />
+              <a href="#reset" class="auth-inline-link" data-forgot-link>Forgot password?</a>
             </label>
             <button class="primary" type="submit">Sign In</button>
             <p class="auth-alt">Need an account? <a data-auth-switch="signup" href="#">Create one</a>.</p>
@@ -102,11 +102,11 @@
               </label>
               <label>
                 <span>Password</span>
-                <input type="password" name="password" placeholder="Choose a secure password" required />
+                <input type="password" name="password" placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required />
               </label>
               <label class="auth-checkbox">
                 <input type="checkbox" name="terms" required />
-                <span>I agree to the <a href="#">Terms of Service</a> and <a href="privacy.html">Privacy Policy</a>.</span>
+                <span>I agree to the <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="privacy.html">Privacy Policy</a>.</span>
               </label>
               <button class="primary" type="submit">Continue</button>
               <p class="auth-alt">Already a member? <a data-auth-switch="signin" href="#">Sign in here</a>.</p>
@@ -137,6 +137,45 @@
             </div>
 
             <p class="form-status" data-signup-status role="status" aria-live="polite"></p>
+          </form>
+
+          <form class="auth-form" data-auth-panel="reset" autocomplete="on" novalidate>
+            <div class="auth-step" data-reset-step="email">
+              <h2>Reset Your Password</h2>
+              <p class="auth-subtitle">Enter the email you use for HeimeShow and we’ll send you a 6-digit reset code.</p>
+              <label>
+                <span>Email</span>
+                <input type="email" name="email" placeholder="you@example.com" autocomplete="email" required data-reset-email />
+              </label>
+              <button class="primary" type="submit" data-reset-send>Send Reset Code</button>
+              <p class="auth-alt">Remembered it? <a data-auth-switch="signin" href="#">Back to sign in</a>.</p>
+            </div>
+
+            <div class="auth-step hidden" data-reset-step="code">
+              <h2>Choose a New Password</h2>
+              <p class="auth-subtitle">
+                If an account exists for <span data-reset-email-label></span>, a code is on its way. It expires in 15 minutes.
+              </p>
+              <label>
+                <span>Reset Code</span>
+                <input type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code" data-reset-code />
+              </label>
+              <label>
+                <span>New Password</span>
+                <input type="password" placeholder="At least 8 characters" minlength="8" autocomplete="new-password" data-reset-password />
+              </label>
+              <label>
+                <span>Confirm New Password</span>
+                <input type="password" placeholder="Type it again" minlength="8" autocomplete="new-password" data-reset-confirm />
+              </label>
+              <div class="auth-actions">
+                <button class="primary" type="button" data-reset-confirm-btn>Update Password</button>
+                <button class="ghost small" type="button" data-reset-resend>Resend Code</button>
+                <button class="ghost-link" type="button" data-reset-change-email>Use another email</button>
+              </div>
+            </div>
+
+            <p class="form-status" data-reset-status role="status" aria-live="polite"></p>
           </form>
         </div>
       </section>
@@ -191,6 +230,8 @@
           <a href="experience.html">Experiences</a>
           <a href="now-showing.html">Showtimes</a>
           <a href="contact.html">Contact</a>
+          <a href="privacy.html">Privacy</a>
+          <a href="terms.html">Terms</a>
         </div>
       </div>
     </footer>
@@ -203,7 +244,7 @@
 
         const activate = (panelId) => {
           tabs.forEach((tab) => {
-            const isActive = tab.dataset.authTab === panelId;
+            const isActive = tab.dataset.authTab === panelId || (panelId === 'reset' && tab.dataset.authTab === 'signin');
             tab.classList.toggle('active', isActive);
             tab.setAttribute('aria-selected', isActive);
           });
@@ -241,9 +282,22 @@
             if (user) localStorage.setItem('heimeshowUser', JSON.stringify(user));
           }
         };
+        // Send people back to the page that asked them to sign in (only pages on this site).
+        const safeRedirect = (value) =>
+          typeof value === 'string' && /^\/(?!\/)[^\\]*$/.test(value) && !value.startsWith('/auth.html') ? value : null;
+        const queryRedirect = safeRedirect(new URLSearchParams(window.location.search).get('redirect'));
+        if (queryRedirect) sessionStorage.setItem('heimeshowRedirect', queryRedirect);
         const redirectToAccount = () => {
-          window.location.href = 'account.html';
+          const target = safeRedirect(sessionStorage.getItem('heimeshowRedirect')) || 'account.html';
+          sessionStorage.removeItem('heimeshowRedirect');
+          window.location.href = target;
         };
+
+        // Already signed in (and not coming back from Google): go straight on.
+        if (sessionManager?.get()?.token && !window.location.hash.includes('token=') && queryRedirect) {
+          redirectToAccount();
+          return;
+        }
 
         // ---- Continue with Google ----
         const googleBlock = document.querySelector('[data-google-block]');
@@ -300,7 +354,7 @@
             event.preventDefault();
             const formData = new FormData(signinForm);
             const email = formData.get('email')?.trim();
-            const password = formData.get('password')?.trim();
+            const password = formData.get('password') || '';
 
             if (!email || !password) {
               status.textContent = 'Please enter your email and password.';
@@ -331,6 +385,124 @@
             }
           });
         }
+
+        // ---- Forgot password ----
+        const resetForm = document.querySelector('[data-auth-panel="reset"]');
+        if (resetForm) {
+          const resetEmailStep = resetForm.querySelector('[data-reset-step="email"]');
+          const resetCodeStep = resetForm.querySelector('[data-reset-step="code"]');
+          const resetEmailInput = resetForm.querySelector('[data-reset-email]');
+          const resetEmailLabel = resetForm.querySelector('[data-reset-email-label]');
+          const resetCodeInput = resetForm.querySelector('[data-reset-code]');
+          const resetPasswordInput = resetForm.querySelector('[data-reset-password]');
+          const resetConfirmInput = resetForm.querySelector('[data-reset-confirm]');
+          const resetConfirmBtn = resetForm.querySelector('[data-reset-confirm-btn]');
+          const resetResendBtn = resetForm.querySelector('[data-reset-resend]');
+          const resetSendBtn = resetForm.querySelector('[data-reset-send]');
+          const resetStatus = resetForm.querySelector('[data-reset-status]');
+          let resetEmail = '';
+
+          const setResetStatus = (message, isError = false) => {
+            resetStatus.textContent = message;
+            resetStatus.classList.toggle('error', isError);
+          };
+          const showResetStep = (step) => {
+            resetEmailStep.classList.toggle('hidden', step !== 'email');
+            resetCodeStep.classList.toggle('hidden', step !== 'code');
+          };
+          const postJson = async (path, body) => {
+            const response = await fetch(`${apiBase}${path}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || !result.ok) throw new Error(result.error || 'Something went wrong. Please try again.');
+            return result;
+          };
+          const sendResetCode = async (button) => {
+            if (button) button.disabled = true;
+            setResetStatus('Sending reset code…');
+            try {
+              const result = await postJson('/api/password/forgot', { email: resetEmail });
+              setResetStatus(result.message || 'Check your email for the code.');
+              resetEmailLabel.textContent = resetEmail;
+              showResetStep('code');
+              resetCodeInput.focus();
+            } catch (error) {
+              setResetStatus(error.message, true);
+            } finally {
+              if (button) button.disabled = false;
+            }
+          };
+
+          const openReset = (event) => {
+            event?.preventDefault();
+            const typedEmail = signinForm?.querySelector('input[name="email"]')?.value.trim();
+            if (typedEmail && !resetEmailInput.value) resetEmailInput.value = typedEmail;
+            showResetStep('email');
+            setResetStatus('');
+            activate('reset');
+            resetEmailInput.focus();
+          };
+          document.querySelectorAll('[data-forgot-link]').forEach((link) => link.addEventListener('click', openReset));
+          if (window.location.hash === '#reset') openReset();
+
+          resetForm.addEventListener('submit', (event) => {
+            event.preventDefault();
+            if (!resetCodeStep.classList.contains('hidden')) {
+              resetConfirmBtn.click();
+              return;
+            }
+            const email = resetEmailInput.value.trim();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+              setResetStatus('Please enter a valid email address.', true);
+              return;
+            }
+            resetEmail = email;
+            sendResetCode(resetSendBtn);
+          });
+
+          resetResendBtn.addEventListener('click', () => sendResetCode(resetResendBtn));
+          resetForm.querySelector('[data-reset-change-email]').addEventListener('click', () => {
+            showResetStep('email');
+            setResetStatus('');
+            resetEmailInput.focus();
+          });
+
+          resetConfirmBtn.addEventListener('click', async () => {
+            const code = resetCodeInput.value.trim();
+            const password = resetPasswordInput.value;
+            if (!/^[0-9]{6}$/.test(code)) {
+              setResetStatus('Please enter the 6-digit code from the email.', true);
+              return;
+            }
+            if (password.length < 8) {
+              setResetStatus('Your new password must be at least 8 characters.', true);
+              return;
+            }
+            if (password !== resetConfirmInput.value) {
+              setResetStatus('The two passwords don’t match.', true);
+              return;
+            }
+            resetConfirmBtn.disabled = true;
+            setResetStatus('Updating your password…');
+            try {
+              const result = await postJson('/api/password/reset', { email: resetEmail, code, password });
+              storeSession(result.token, result.user);
+              setResetStatus('Password updated. Signing you in…');
+              redirectToAccount();
+            } catch (error) {
+              setResetStatus(error.message, true);
+              resetConfirmBtn.disabled = false;
+            }
+          });
+        }
+
+        // Google sign-in leaves this page, so remember where to return to.
+        googleLink?.addEventListener('click', () => {
+          if (queryRedirect) sessionStorage.setItem('heimeshowRedirect', queryRedirect);
+        });
 
         const signupForm = document.querySelector('[data-auth-panel="signup"]');
         if (!signupForm) return;
@@ -401,11 +573,15 @@
           const name = formData.get('name')?.trim();
           const email = formData.get('email')?.trim();
           const phone = formData.get('phone')?.trim();
-          const password = formData.get('password')?.trim();
+          const password = formData.get('password') || '';
           const terms = formData.get('terms');
 
           if (!name || !email || !password || !terms) {
-            setStatus('Please complete all required fields.', true);
+            setStatus('Please complete all required fields and accept the terms.', true);
+            return;
+          }
+          if (password.length < 8) {
+            setStatus('Your password must be at least 8 characters.', true);
             return;
           }
 

@@ -33,6 +33,10 @@ async function handleNotifyRequest(button) {
         releaseDate: release ? formatReleaseDate(release) : 'TBA',
       }),
     });
+    if (response.status === 401) {
+      sendToSignIn();
+      return;
+    }
     const result = await response.json();
     if (!response.ok || !result.ok) {
       throw new Error(result.error || 'Unable to schedule notification.');
@@ -40,7 +44,8 @@ async function handleNotifyRequest(button) {
     button.textContent = 'We’ll Notify You';
   } catch (error) {
     console.error(error);
-    button.textContent = 'Notify Me';
+    button.textContent = 'Couldn’t set alert · Retry';
+    button.title = error.message || '';
     button.disabled = false;
   }
 }
@@ -125,6 +130,14 @@ window.heimeshowSession = {
   save: saveSession,
   clear: clearSession,
 };
+
+// The saved sign-in has expired (the server answered 401): sign in again and come back here.
+function sendToSignIn() {
+  clearSession();
+  const redirectUrl = new URL('auth.html', window.location.origin);
+  redirectUrl.searchParams.set('redirect', window.location.pathname + window.location.search);
+  window.location.href = redirectUrl.toString();
+}
 
 const marqueeTrack = document.querySelector('.marquee-track');
 if (marqueeTrack) {
@@ -257,6 +270,8 @@ function hydrateHero(movie, elements) {
   heroRating.textContent = rating;
 
   heroBook.dataset.movieId = movie.id;
+  heroBook.dataset.movieAction = 'book';
+  heroDetails.dataset.movieAction = 'details';
   heroBook.dataset.movieTitle = title;
   heroBook.dataset.movieRelease = release || '';
 
@@ -999,6 +1014,16 @@ async function initPaymentPage() {
       }
     }
 
+    if (!seats.length || !total) {
+      if (statusEl) {
+        statusEl.textContent = 'Your seat selection is missing. Please choose your seats again.';
+        statusEl.classList.add('error');
+      }
+      return;
+    }
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
     if (statusEl) {
       statusEl.textContent = 'Processing your reservation…';
       statusEl.classList.remove('error', 'success');
@@ -1036,17 +1061,36 @@ async function initPaymentPage() {
         },
         body: JSON.stringify(payload),
       });
+      if (response.status === 401) {
+        sendToSignIn();
+        return;
+      }
       const result = await response.json();
       if (!response.ok || !result.ok) {
         throw new Error(result.error || 'Unable to confirm payment.');
       }
-      if (statusEl) {
-        statusEl.textContent = 'Payment noted! Expect a concierge call within minutes.';
-        statusEl.classList.add('success');
-      }
       form.reset();
+      form.hidden = true;
+      const done = document.createElement('div');
+      done.className = 'payment-confirmed';
+      done.innerHTML = `
+        <h2>Booking Confirmed</h2>
+        <p>Reference <strong></strong>. Your receipt is on its way to <strong></strong>.</p>
+        <div class="account-actions">
+          <a class="accent" href="account.html">View My Bookings</a>
+          <a class="ghost" href="now-showing.html">Book Another Film</a>
+        </div>`;
+      const strongs = done.querySelectorAll('strong');
+      strongs[0].textContent = result.reference || '—';
+      strongs[1].textContent = session.user.email;
+      form.after(done);
+      if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.classList.remove('error');
+      }
     } catch (error) {
       console.error(error);
+      if (submitBtn) submitBtn.disabled = false;
       if (statusEl) {
         statusEl.textContent = error.message || 'We could not process your payment. Please try again.';
         statusEl.classList.add('error');
@@ -1087,7 +1131,11 @@ function initPage() {
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-movie-action]');
-  if (!button) return;
+  if (!button) {
+    const card = event.target.closest('.movie-card[data-movie-id]');
+    if (card) window.location.href = `movie.html?id=${encodeURIComponent(card.dataset.movieId)}`;
+    return;
+  }
   const action = button.dataset.movieAction;
   const movieId = button.dataset.movieId;
 
