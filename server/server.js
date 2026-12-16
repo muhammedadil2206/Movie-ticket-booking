@@ -60,7 +60,8 @@ const FRONTEND_URL = (process.env.FRONTEND_URL || `http://localhost:${process.en
 // Keep the server up when the database is unreachable (no crash loop on Render) and retry.
 const connectToMongo = () =>
   mongoose
-    .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 15000 })
+    // MONGO_DB_NAME is optional (e.g. a separate database for local testing).
+    .connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 15000, dbName: process.env.MONGO_DB_NAME || undefined })
     .then(() => console.log("✅ Connected to MongoDB"))
     .catch((error) => {
       console.error("❌ MongoDB connection failed, retrying in 30s:", error.message);
@@ -138,6 +139,39 @@ const passwordResetSchema = new mongoose.Schema(
   { timestamps: true }
 );
 passwordResetSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+// One row per sold seat. The unique index means a seat can only be sold once per showing,
+// even when two people pay at the same moment.
+const seatSaleSchema = new mongoose.Schema(
+  {
+    showKey: { type: String, required: true }, // movieId|theatreId|date|time
+    seat: { type: String, required: true },
+    bookingId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  },
+  { timestamps: true }
+);
+seatSaleSchema.index({ showKey: 1, seat: 1 }, { unique: true });
+const SeatSale = mongoose.model("SeatSale", seatSaleSchema);
+
+// The seat map and prices the seat page shows (rows D-F are premium).
+const SEAT_ROWS = { A: 12, B: 12, C: 12, D: 10, E: 10, F: 8 };
+const PREMIUM_ROWS = new Set(["D", "E", "F"]);
+const SEAT_PRICES = { standard: 95, premium: 145 };
+const THEATRE_IDS = new Set(["marina", "citywalk", "palm", "difc", "dubaihills", "bluewaters", "festivalcity"]);
+const isSeat = (id) => {
+  const match = /^([A-F])([0-9]{1,2})$/.exec(id);
+  return Boolean(match) && Number(match[2]) >= 1 && Number(match[2]) <= SEAT_ROWS[match[1]];
+};
+const seatPrice = (id) => (PREMIUM_ROWS.has(id[0]) ? SEAT_PRICES.premium : SEAT_PRICES.standard);
+// Checks which showing is meant; returns its key, or null if anything is off.
+const showKeyFor = ({ movieId, theatreId, date, showtime }) => {
+  if (!/^[0-9]{1,10}$/.test(String(movieId || ""))) return null;
+  if (!THEATRE_IDS.has(theatreId)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ""))) return null;
+  if (!/^\d{2}:\d{2}$/.test(String(showtime || ""))) return null;
+  return `${movieId}|${theatreId}|${date}|${showtime}`;
+};
 
 const User = mongoose.model("User", userSchema);
 const PasswordReset = mongoose.model("PasswordReset", passwordResetSchema);
@@ -769,6 +803,43 @@ app.post("/api/enquiry", emailLimiter, async (req, res) => {
     email = bookingUser.email;
     name = bookingUser.name || name;
     if (!metadata || typeof metadata !== "object") metadata = {};
+
+    const showKey = showKeyFor({
+      movieId: metadata.movieId,
+      theatreId: metadata.theatreId,
+      date: metadata.dateIso,
+      showtime: metadata.showtime,
+    });
+    const seats = Array.isArray(metadata.seats) ? [...new Set(metadata.seats.map(String))] : [];
+    if (!showKey) {
+      return res.status(400).json({ ok: false, error: "That showing isn’t valid. Please choose your showtime again." });
+    }
+    if (!seats.length || seats.length > 10 || !seats.every(isSeat)) {
+      return res.status(400).json({ ok: false, error: "Please choose between 1 and 10 valid seats." });
+    }
+    // The price is worked out here, not taken from the page.
+    metadata = { ...metadata, seats, total: seats.reduce((sum, id) => sum + seatPrice(id), 0), showKey };
+
+    const bookingId = new mongoose.Types.ObjectId();
+    try {
+      await SeatSale.insertMany(
+        seats.map((seat) => ({ showKey, seat, bookingId, userId: bookingUser._id })),
+        { ordered: true }
+      );
+    } catch (error) {
+      await SeatSale.deleteMany({ bookingId });
+      if (error?.code === 11000 || error?.writeErrors) {
+        const taken = (await SeatSale.find({ showKey, seat: { $in: seats } }).lean()).map((row) => row.seat);
+        return res.status(409).json({
+          ok: false,
+          error: `Sorry, ${taken.join(", ") || "one of your seats"} ${taken.length === 1 ? "was" : "were"} just booked by someone else. Please pick other seats.`,
+          taken,
+        });
+      }
+      console.error("Seat reservation failed", error);
+      return res.status(500).json({ ok: false, error: "Unable to reserve your seats. Please try again." });
+    }
+    metadata.bookingId = bookingId;
   }
 
   const plainBody = `Type: ${enquiryType}
@@ -793,6 +864,7 @@ ${message}
     }
 
     const stored = await ContactMessage.create({
+      ...(bookingUser ? { _id: metadata.bookingId } : {}),
       enquiryType,
       name,
       email,
@@ -801,10 +873,16 @@ ${message}
       groupSize: groupSize || "",
       message,
       source,
-      metadata: bookingUser ? { ...metadata, userId: bookingUser._id.toString() } : req.body.metadata || null,
+      metadata: bookingUser ? { ...metadata, bookingId: undefined, userId: bookingUser._id.toString() } : req.body.metadata || null,
     });
 
-    await transporter.sendMail({
+    // A booking is kept even if an email fails to send; the member still sees it in their account.
+    const sendMail = (options) =>
+      bookingUser
+        ? transporter.sendMail(options).catch((error) => console.error("Booking email failed:", error.message))
+        : transporter.sendMail(options);
+
+    await sendMail({
       from: process.env.EMAIL_FROM || `HeimeShow Concierge <${process.env.ADMIN_EMAIL}>`,
       to: process.env.ADMIN_EMAIL,
       subject: `HeimeShow Enquiry: ${enquiryType}`,
@@ -877,7 +955,7 @@ ${message}
   </body>
 </html>`;
 
-      await transporter.sendMail({
+      await sendMail({
         from: process.env.EMAIL_FROM || `HeimeShow Concierge <${process.env.ADMIN_EMAIL}>`,
         to: email,
         subject: 'Your HeimeShow Booking Receipt',
@@ -888,6 +966,9 @@ ${message}
 
     res.json({ ok: true, enquiryId: stored._id, reference: stored._id.toString().slice(-6).toUpperCase() });
   } catch (error) {
+    if (bookingUser && metadata.bookingId) {
+      await SeatSale.deleteMany({ bookingId: metadata.bookingId }).catch(() => {});
+    }
     console.error("Enquiry email failed", error);
     res.status(500).json({ ok: false, error: "Email failed." });
   }
@@ -961,6 +1042,24 @@ app.get('/api/movies/:id', async (req, res) => {
   } catch (error) {
     console.error('Movie detail fetch failed', error);
     res.status(error.status || 500).json({ ok: false, error: 'Unable to load that feature.' });
+  }
+});
+
+// Seats already sold for one showing (the seat page greys them out).
+app.get("/api/seats", rateLimit({ windowMs: 60_000, limit: 60 }), async (req, res) => {
+  const showKey = showKeyFor({
+    movieId: req.query.movieId,
+    theatreId: req.query.theatreId,
+    date: req.query.date,
+    showtime: req.query.showtime,
+  });
+  if (!showKey) return res.status(400).json({ ok: false, error: "Unknown showing." });
+  try {
+    const rows = await SeatSale.find({ showKey }).select("seat -_id").lean();
+    res.json({ ok: true, taken: rows.map((row) => row.seat) });
+  } catch (error) {
+    console.error("Seat lookup failed", error);
+    res.status(500).json({ ok: false, error: "Unable to load seat availability." });
   }
 });
 

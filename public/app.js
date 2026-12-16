@@ -826,9 +826,21 @@ async function initSeatSelectionPage() {
     { row: 'E', count: 10, premium: true, splitAfter: 5 },
     { row: 'F', count: 8, premium: true, splitAfter: 4 },
   ];
-  const blockedSeats = new Set(['A1', 'A2', 'F7']);
+  // Seats already sold for this showing come from the server.
+  const blockedSeats = new Set();
   const selectedSeats = new Set();
   const pricing = { standard: 95, premium: 145 };
+  const loadTakenSeats = async () => {
+    const query = new URLSearchParams({ movieId: movieId || '', theatreId, date: dateIso, showtime });
+    const response = await fetch(`${API_BASE}/api/seats?${query.toString()}`);
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || 'Unable to load seat availability.');
+    blockedSeats.clear();
+    result.taken.forEach((seat) => {
+      blockedSeats.add(seat);
+      selectedSeats.delete(seat);
+    });
+  };
 
   const renderSeats = () => {
     gridEl.innerHTML = seatMap
@@ -893,8 +905,19 @@ async function initSeatSelectionPage() {
     confirmBtn.disabled = seatList.length === 0;
   };
 
+  try {
+    await loadTakenSeats();
+  } catch (error) {
+    console.error(error);
+    statusEl.textContent = 'We couldn’t check which seats are taken. Please refresh the page.';
+  }
+  // Seats someone else held for this showing (sent back here from payment).
+  (params.get('taken') || '').split(',').filter(Boolean).forEach((seat) => blockedSeats.add(seat));
   renderSeats();
   updateSummary();
+  if (params.get('taken')) {
+    statusEl.textContent = `Seat${params.get('taken').includes(',') ? 's' : ''} ${params.get('taken').replace(/,/g, ', ')} just sold. Please choose again.`;
+  }
 
   confirmBtn.addEventListener('click', () => {
     if (selectedSeats.size === 0) return;
@@ -1066,6 +1089,24 @@ async function initPaymentPage() {
         return;
       }
       const result = await response.json();
+      if (response.status === 409) {
+        // Someone else bought one of these seats first: back to the seat map for this showing.
+        const back = new URL('seat-selection.html', window.location.origin);
+        ['id', 'title', 'theatreId', 'theatre', 'showtime', 'date', 'dateReadable', 'format'].forEach((key) => {
+          if (params.get(key)) back.searchParams.set(key, params.get(key));
+        });
+        back.searchParams.set('taken', (result.taken || []).join(','));
+        if (statusEl) {
+          statusEl.innerHTML = '';
+          statusEl.append(document.createTextNode(`${result.error} `));
+          const link = document.createElement('a');
+          link.href = back.toString();
+          link.textContent = 'Choose other seats';
+          statusEl.append(link);
+          statusEl.classList.add('error');
+        }
+        return;
+      }
       if (!response.ok || !result.ok) {
         throw new Error(result.error || 'Unable to confirm payment.');
       }

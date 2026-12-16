@@ -80,10 +80,11 @@
       </section>
 
       <section class="account-grid">
-        <article class="account-panel">
-          <h3>Upcoming Bookings</h3>
-          <p>No reservations yet. Our concierge can craft a private screening for your next occasion.</p>
-          <a class="link-arrow" href="contact.html">Plan a private event</a>
+        <article class="account-panel" style="grid-column: 1 / -1">
+          <h3>My Bookings</h3>
+          <p data-bookings-status>Loading your bookings…</p>
+          <div class="account-bookings" data-bookings></div>
+          <a class="link-arrow" href="now-showing.html" data-bookings-cta hidden>Book a film</a>
         </article>
         <article class="account-panel">
           <h3>Exclusive Benefits</h3>
@@ -228,6 +229,69 @@
           tierEl.textContent = 'HeimeClub Elite';
         };
 
+        // ---- My bookings: upcoming first, then past ones ----
+        const bookingsEl = document.querySelector('[data-bookings]');
+        const bookingsStatus = document.querySelector('[data-bookings-status]');
+        const bookingsCta = document.querySelector('[data-bookings-cta]');
+        const el = (tag, className, text) => {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text !== undefined) node.textContent = text;
+          return node;
+        };
+        const loadBookings = async () => {
+          try {
+            const response = await fetch(`${apiBase}/api/bookings`, { headers: { Authorization: `Bearer ${token}` } });
+            const result = await response.json();
+            if (!response.ok || !result.ok) throw new Error(result.error || 'Unable to load your bookings.');
+            bookingsEl.innerHTML = '';
+            bookingsCta.hidden = false;
+            if (!result.bookings.length) {
+              bookingsStatus.textContent = 'No bookings yet. Pick a film, a showtime and your seats to book your first visit.';
+              return;
+            }
+            const today = new Date().toISOString().slice(0, 10);
+            const sorted = [...result.bookings].sort((a, b) => {
+              const aPast = a.dateIso && a.dateIso < today;
+              const bPast = b.dateIso && b.dateIso < today;
+              if (aPast !== bPast) return aPast ? 1 : -1;
+              return `${a.dateIso} ${a.showtime}`.localeCompare(`${b.dateIso} ${b.showtime}`) * (aPast ? -1 : 1);
+            });
+            const upcoming = sorted.filter((b) => !(b.dateIso && b.dateIso < today)).length;
+            bookingsStatus.textContent = `${upcoming} upcoming · ${sorted.length - upcoming} past`;
+            sorted.forEach((booking) => {
+              const past = booking.dateIso && booking.dateIso < today;
+              const card = el('div', `booking-ticket${past ? ' past' : ''}`);
+              const info = el('div');
+              info.append(el('span', 'booking-ref', `Ref ${booking.reference}${past ? ' · Past' : ''}`));
+              const title = el('h4');
+              if (booking.movieId) {
+                const link = el('a', '', booking.movieTitle);
+                link.href = `movie.html?id=${encodeURIComponent(booking.movieId)}`;
+                title.append(link);
+              } else {
+                title.textContent = booking.movieTitle;
+              }
+              info.append(title);
+              info.append(el('p', '', `${booking.dateReadable || booking.dateIso} · ${booking.showtime}`));
+              info.append(el('p', '', `${booking.theatreName}${booking.format ? ` · ${booking.format}` : ''}`));
+              info.append(el('p', '', `Seats ${booking.seats.join(', ') || '—'} · AED ${booking.total ?? '—'}`));
+              card.append(info);
+              const qr = el('img');
+              qr.alt = `QR code for booking ${booking.reference}`;
+              qr.loading = 'lazy';
+              qr.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(
+                `HeimeShow ${booking.reference} | ${booking.movieTitle} | ${booking.dateIso} ${booking.showtime} | Seats ${booking.seats.join(', ')}`
+              )}`;
+              card.append(qr);
+              bookingsEl.append(card);
+            });
+          } catch (error) {
+            console.error(error);
+            bookingsStatus.textContent = error.message || 'Unable to load your bookings.';
+          }
+        };
+
         if (signoutBtn) {
           signoutBtn.addEventListener('click', () => {
             clearSession();
@@ -269,6 +333,7 @@
           if (statusEl) {
             statusEl.textContent = '';
           }
+          loadBookings();
         } catch (error) {
           console.error(error);
           if (statusEl) {

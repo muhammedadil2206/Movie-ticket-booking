@@ -2979,3 +2979,48 @@ a.primary[aria-disabled="true"] {
   height: 1px;
   background: rgba(255, 255, 255, 0.15);
 }
+
+/* Demo notice on the payment page */
+.payment-demo-note {
+  margin: 0 0 1.25rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid rgba(255, 209, 102, 0.45);
+  border-radius: 14px;
+  background: rgba(255, 209, 102, 0.08);
+  color: rgba(247, 244, 236, 0.9);
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+.payment-demo-note strong { color: #ffd166; }
+.form-status a { color: #ffd166; text-decoration: underline; }
+
+/* Confirmation shown after paying */
+.payment-confirmed {
+  padding: 1.75rem;
+  border: 1px solid rgba(255, 209, 102, 0.3);
+  border-radius: 20px;
+  background: rgba(12, 12, 12, 0.85);
+}
+.payment-confirmed h2 { margin-top: 0; color: #ffd166; }
+.payment-confirmed .account-actions { margin-top: 1.25rem; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+/* Bookings on the account page */
+.account-bookings { display: grid; gap: 1rem; margin-top: 0.75rem; }
+.booking-ticket {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1rem;
+  align-items: center;
+  padding: 1rem 1.1rem;
+  border: 1px solid rgba(255, 209, 102, 0.25);
+  border-radius: 16px;
+  background: rgba(12, 12, 12, 0.7);
+}
+.booking-ticket h4 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+.booking-ticket p { margin: 0.15rem 0; font-size: 0.9rem; color: rgba(247, 244, 236, 0.8); }
+.booking-ticket .booking-ref { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: #ffd166; }
+.booking-ticket.past { opacity: 0.6; }
+.booking-ticket img { width: 96px; height: 96px; border-radius: 10px; background: #fff; }
+@media (max-width: 480px) {
+  .booking-ticket { grid-template-columns: 1fr; }
+}
